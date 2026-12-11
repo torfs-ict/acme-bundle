@@ -1,0 +1,26 @@
+<?php
+
+declare(strict_types=1);
+
+namespace TorfsIct\Acme\Acme;
+
+/**
+ * The unpadded base64url encoding JOSE and ACME use everywhere (RFC 7515 §2).
+ */
+final class Base64Url
+{
+    public static function encode(string $data): string
+    {
+        return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');
+    }
+
+    public static function decode(string $data): string
+    {
+        $decoded = base64_decode(strtr($data, '-_', '+/'), true);
+        if (false === $decoded) {
+            throw new \InvalidArgumentException('Invalid base64url data.');
+        }
+
+        return $decoded;
+    }
+}

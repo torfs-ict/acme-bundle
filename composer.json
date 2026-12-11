@@ -1,0 +1,67 @@
+{
+    "name": "torfs-ict/acme-bundle",
+    "type": "symfony-bundle",
+    "description": "Automated TLS certificates for PHP and Symfony: an RFC 8555 ACME client with ARI, DNS-01 through Cloudflare, installation on Laravel Forge, chain verification and a storage-agnostic renewal engine",
+    "keywords": ["acme", "letsencrypt", "tls", "certificates", "ari", "dns-01", "cloudflare", "laravel-forge", "symfony-bundle"],
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Kristof Torfs",
+            "homepage": "https://github.com/torfs-ict"
+        }
+    ],
+    "require": {
+        "php": "^8.4",
+        "ext-openssl": "*",
+        "composer/ca-bundle": "^1.5",
+        "defuse/php-encryption": "^2.4",
+        "symfony/clock": "^7.4|^8.0",
+        "symfony/config": "^7.4|^8.0",
+        "symfony/dependency-injection": "^7.4|^8.0",
+        "symfony/http-client": "^7.4|^8.0",
+        "symfony/http-client-contracts": "^3.5",
+        "symfony/http-kernel": "^7.4|^8.0"
+    },
+    "require-dev": {
+        "friendsofphp/php-cs-fixer": "^3.95",
+        "phpstan/phpstan": "^2.1",
+        "phpstan/phpstan-phpunit": "^2.0",
+        "phpunit/phpunit": "^13.2",
+        "symfony/framework-bundle": "^7.4|^8.0"
+    },
+    "suggest": {
+        "symfony/framework-bundle": "Provides the http_client and clock services the bundle uses by default"
+    },
+    "autoload": {
+        "psr-4": {
+            "TorfsIct\\Acme\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "TorfsIct\\Acme\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true,
+    "scripts": {
+        "test": "phpunit --testsuite=unit,functional",
+        "test-integration": "phpunit --testsuite=integration",
+        "test-coverage": "@php -d pcov.enabled=1 -d opcache.enable_cli=0 vendor/bin/phpunit --testsuite=unit,functional --coverage-clover=var/coverage/clover.xml --coverage-html=var/coverage/html",
+        "coverage-check": [
+            "@test-coverage",
+            "@php tests/coverage-check.php var/coverage/clover.xml"
+        ],
+        "phpstan": "phpstan analyse --no-progress --memory-limit=1G",
+        "cs-check": "php-cs-fixer fix --dry-run --diff",
+        "cs-fix": "php-cs-fixer fix",
+        "ci": [
+            "@cs-check",
+            "@phpstan",
+            "@coverage-check"
+        ]
+    }
+}

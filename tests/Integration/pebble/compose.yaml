@@ -1,0 +1,24 @@
+# Pebble (Let's Encrypt's ACME test server) with External Account Binding
+# required, plus challtestsrv as its DNS server for dns-01.
+#
+#   docker compose -f tests/Integration/pebble/compose.yaml up -d
+#   composer test-integration
+services:
+  pebble:
+    image: ghcr.io/letsencrypt/pebble:2.8.0
+    command: -config /test/config/pebble-config.json -strict -dnsserver challtestsrv:8053
+    environment:
+      # Reuse valid authorizations: a second order for the same names comes
+      # back pre-authorized, as some commercial CAs do.
+      PEBBLE_AUTHZREUSE: "100"
+      PEBBLE_VA_NOSLEEP: "1"
+    ports:
+      - "14000:14000"
+      - "15000:15000"
+    volumes:
+      - ./pebble-config.json:/test/config/pebble-config.json:ro
+  challtestsrv:
+    image: ghcr.io/letsencrypt/pebble-challtestsrv:2.8.0
+    command: -defaultIPv6 "" -defaultIPv4 127.0.0.1 -dns01 ":8053"
+    ports:
+      - "8055:8055"

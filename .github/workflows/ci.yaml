@@ -1,0 +1,84 @@
+name: CI
+
+on:
+    pull_request:
+    push:
+        branches: [main]
+    workflow_dispatch:
+
+# A newer push supersedes the run still going for the same branch.
+concurrency:
+    group: ci-${{ github.head_ref || github.ref }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+
+jobs:
+    # php-cs-fixer and PHPStan against the highest dependencies only: lowest
+    # would downgrade the tools themselves.
+    code-style:
+        name: Code style
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: shivammathur/setup-php@v2
+              with:
+                  php-version: '8.4'
+                  coverage: none
+            - uses: ramsey/composer-install@v4
+            - run: composer cs-check
+
+    static-analysis:
+        name: Static analysis
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: shivammathur/setup-php@v2
+              with:
+                  php-version: '8.4'
+                  coverage: none
+            - uses: ramsey/composer-install@v4
+            - run: composer phpstan
+
+    # PHPUnit under pcov, failing on any uncovered line (tests/coverage-check.php).
+    tests:
+        name: Tests (PHP ${{ matrix.php }}, ${{ matrix.dependencies }})
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                php: ['8.4', '8.5']
+                dependencies: [lowest, highest]
+        steps:
+            - uses: actions/checkout@v7
+            - uses: shivammathur/setup-php@v2
+              with:
+                  php-version: ${{ matrix.php }}
+                  coverage: pcov
+                  ini-values: zend.assertions=1
+            - uses: ramsey/composer-install@v4
+              with:
+                  dependency-versions: ${{ matrix.dependencies }}
+            - run: composer coverage-check
+
+    # The ACME client and a whole renewal against Pebble, Let's Encrypt's
+    # test CA, set up to require External Account Binding (tests/Integration).
+    integration:
+        name: Renewals against Pebble (EAB required)
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: shivammathur/setup-php@v2
+              with:
+                  php-version: '8.4'
+                  coverage: none
+            - uses: ramsey/composer-install@v4
+            - name: Start Pebble
+              run: |
+                  docker compose -f tests/Integration/pebble/compose.yaml up -d
+                  for i in $(seq 1 30); do curl -fsk https://localhost:14000/dir >/dev/null && exit 0; sleep 1; done
+                  docker compose -f tests/Integration/pebble/compose.yaml logs
+                  exit 1
+            # Fail rather than skip when Pebble isn't reachable here.
+            - run: composer test-integration -- --fail-on-skipped

@@ -283,10 +283,11 @@ final class FakeForgeApi
     }
 
     /**
-     * Only one certificate is active where it's installed: the domain record,
-     * or for the legacy API the site.
+     * Makes a certificate the active one, as switching it by hand in Forge
+     * does. Only one certificate is active where it's installed: the domain
+     * record, or for the legacy API the site.
      */
-    private function activate(int $id): void
+    public function activate(int $id): void
     {
         $activated = $this->certificates[$id];
         foreach ($this->certificates as $otherId => $certificate) {

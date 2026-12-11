@@ -48,9 +48,9 @@
     "minimum-stability": "stable",
     "prefer-stable": true,
     "scripts": {
-        "test": "phpunit --testsuite=unit",
+        "test": "phpunit --testsuite=unit,functional",
         "test-integration": "phpunit --testsuite=integration",
-        "test-coverage": "@php -d pcov.enabled=1 -d opcache.enable_cli=0 vendor/bin/phpunit --testsuite=unit --coverage-clover=var/coverage/clover.xml --coverage-html=var/coverage/html",
+        "test-coverage": "@php -d pcov.enabled=1 -d opcache.enable_cli=0 vendor/bin/phpunit --testsuite=unit,functional --coverage-clover=var/coverage/clover.xml --coverage-html=var/coverage/html",
         "coverage-check": [
             "@test-coverage",
             "@php tests/coverage-check.php var/coverage/clover.xml"

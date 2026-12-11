@@ -61,3 +61,24 @@ jobs:
               with:
                   dependency-versions: ${{ matrix.dependencies }}
             - run: composer coverage-check
+
+    # The ACME client and a whole renewal against Pebble, Let's Encrypt's
+    # test CA, set up to require External Account Binding (tests/Integration).
+    integration:
+        name: Renewals against Pebble (EAB required)
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: shivammathur/setup-php@v2
+              with:
+                  php-version: '8.4'
+                  coverage: none
+            - uses: ramsey/composer-install@v4
+            - name: Start Pebble
+              run: |
+                  docker compose -f tests/Integration/pebble/compose.yaml up -d
+                  for i in $(seq 1 30); do curl -fsk https://localhost:14000/dir >/dev/null && exit 0; sleep 1; done
+                  docker compose -f tests/Integration/pebble/compose.yaml logs
+                  exit 1
+            # Fail rather than skip when Pebble isn't reachable here.
+            - run: composer test-integration -- --fail-on-skipped

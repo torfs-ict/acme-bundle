@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace TorfsIct\Acme\Tests\Support;
 
 use Defuse\Crypto\Key;
+use Symfony\Component\Clock\ClockInterface;
 use Symfony\Component\Clock\MockClock;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
+use Symfony\Contracts\HttpClient\HttpClientInterface;
 use TorfsIct\Acme\AcmeProvider\ExternalAccountBinding;
 use TorfsIct\Acme\ChallengeProvider\ChallengeProvider;
 use TorfsIct\Acme\Dns\DohResolver;
@@ -97,18 +99,34 @@ trait RenewalWorld
 
         return new Renewer(
             $this->store,
-            new AcmeAccounts($this->acme->client(), new InMemoryAcmeProviders(), $this->accountStore, $this->cipher),
+            new AcmeAccounts($this->acmeHttp(), new InMemoryAcmeProviders(), $this->accountStore, $this->cipher),
             new DefaultChallengeSolverFactory(new ChallengeProviderList(...$this->challengeProviders), $this->propagationWaiter()),
             new InMemoryTargetProvisioning(),
             $probe,
             new ChainCompleter($this->caIssuers, $chainVerifier ?? TestCa::get()->chainVerifier()),
             $this->cipher,
-            $this->clock,
+            $this->renewalClock(),
         );
+    }
+
+    /**
+     * Where the account's requests go: the fake CA, unless a test talks to a real one.
+     */
+    protected function acmeHttp(): HttpClientInterface
+    {
+        return $this->acme->client();
+    }
+
+    /**
+     * The renewal's clock: mocked, so waiting on the CA or DNS takes no time.
+     */
+    protected function renewalClock(): ClockInterface
+    {
+        return $this->clock;
     }
 
     protected function propagationWaiter(): PropagationWaiter
     {
-        return new PropagationWaiter(new DohResolver($this->publicDns), $this->clock);
+        return new PropagationWaiter(new DohResolver($this->publicDns), $this->renewalClock());
     }
 }

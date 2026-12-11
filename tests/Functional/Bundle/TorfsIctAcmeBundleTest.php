@@ -38,15 +38,32 @@ final class TorfsIctAcmeBundleTest extends TestCase
 
     private ?TestKernel $kernel = null;
 
+    /** The exception handler before the kernel booted. */
+    private mixed $exceptionHandler = null;
+
     protected function setUp(): void
     {
         $this->createTempDir();
+        $this->exceptionHandler = self::currentExceptionHandler();
     }
 
     protected function tearDown(): void
     {
         $this->kernel?->shutdown();
         $this->removeTempDir();
+        // Older FrameworkBundles leave the ErrorHandler's exception handler
+        // installed after booting.
+        for ($i = 0; $i < 10 && self::currentExceptionHandler() !== $this->exceptionHandler; ++$i) {
+            restore_exception_handler();
+        }
+    }
+
+    private static function currentExceptionHandler(): mixed
+    {
+        $handler = set_exception_handler(null);
+        restore_exception_handler();
+
+        return $handler;
     }
 
     public function testWiresTheClientsWithTheDefaults(): void

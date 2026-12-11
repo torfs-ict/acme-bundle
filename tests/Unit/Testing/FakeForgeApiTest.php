@@ -24,6 +24,24 @@ final class FakeForgeApiTest extends TestCase
         self::assertSame(['GET /servers', 'GET /servers/2/sites'], $forge->requests);
     }
 
+    public function testServesTheLegacyApiFromTheSameServer(): void
+    {
+        $forge = new FakeForgeApi();
+        $api = $forge->legacyApi();
+
+        $installed = $api->installExistingCertificate(1, 10, 'CHAIN', 'KEY');
+
+        self::assertEquals([new ForgeServer(1, 'web-1', '192.0.2.10')], $api->servers());
+        self::assertSame('web-1', $api->server(1)->name);
+        self::assertSame('www.example.test', $api->sites(1)[0]->name);
+        self::assertSame([$installed->id], array_map(static fn ($c): int => $c->id, $api->siteCertificates(1, 10)));
+        self::assertSame('POST /v1/servers/1/sites/10/certificates', $forge->requests[0]);
+
+        $this->expectException(ApiException::class);
+        $this->expectExceptionMessage('Forge GET /servers/2: HTTP 404: Not Found');
+        $api->server(2);
+    }
+
     public function testCanFailListingServers(): void
     {
         $forge = new FakeForgeApi();

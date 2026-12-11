@@ -6,7 +6,7 @@ namespace TorfsIct\Acme\LaravelForge;
 
 /**
  * One place on Forge a certificate goes: a site on a server (a load balancer
- * is a site too).
+ * is a site too), and the API it is reached through.
  */
 final readonly class ForgeTarget
 {
@@ -17,6 +17,7 @@ final readonly class ForgeTarget
         public ?string $domain = null,
         /** Where to check what's served. Default: the server's IP address. */
         public ?string $connectTo = null,
+        public ForgeApiVersion $api = ForgeApiVersion::Organization,
     ) {
     }
 }

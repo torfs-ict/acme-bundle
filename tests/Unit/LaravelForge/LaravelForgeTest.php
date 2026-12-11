@@ -7,6 +7,7 @@ namespace TorfsIct\Acme\Tests\Unit\LaravelForge;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Clock\MockClock;
 use TorfsIct\Acme\Acme\IssuedCertificate;
+use TorfsIct\Acme\LaravelForge\ForgeApiVersion;
 use TorfsIct\Acme\LaravelForge\ForgeTarget;
 use TorfsIct\Acme\LaravelForge\LaravelForge;
 use TorfsIct\Acme\Provisioner\InstallContext;
@@ -168,6 +169,67 @@ final class LaravelForgeTest extends TestCase
         $this->expectException(ApiException::class);
         $this->expectExceptionMessage('Forge GET /servers/1/sites: HTTP 429: Too Many Attempts.');
         $this->forge()->remember($this->context());
+    }
+
+    public function testInstallsOnTheSiteThroughTheLegacyApi(): void
+    {
+        $certificate = self::certificate();
+
+        $summary = $this->legacy()->install($this->context(), $certificate);
+
+        self::assertSame('installed and activated as Forge certificate 1000', $summary);
+        self::assertNull($this->forge->certificates[1000]['domain'], 'a site certificate, not a domain record\'s');
+        self::assertSame($certificate->chainPem, $this->forge->activeSiteChain());
+        self::assertNull($this->forge->activeChain(100));
+        self::assertSame('1000', $this->state->get(LaravelForge::INSTALLED_ID));
+        self::assertSame(['POST /v1/servers/1/sites/10/certificates', 'GET /v1/servers/1/sites/10/certificates/1000', 'GET /v1/servers/1/sites/10/certificates/1000'], $this->forge->requests);
+    }
+
+    public function testActivatesAndReplacesThroughTheLegacyApi(): void
+    {
+        $this->forge->activateOnInstall = false;
+        $legacy = $this->legacy();
+        $legacy->install($this->context(), self::certificate());
+
+        $summary = $legacy->install($this->context(), $second = self::certificate());
+
+        self::assertSame('installed and activated as Forge certificate 1001, removed previous certificate 1000', $summary);
+        self::assertSame($second->chainPem, $this->forge->activeSiteChain());
+        self::assertContains('POST /v1/servers/1/sites/10/certificates/1001/activate', $this->forge->requests);
+        self::assertContains('DELETE /v1/servers/1/sites/10/certificates/1000', $this->forge->requests);
+    }
+
+    public function testFailsWhenForgeCannotInstallThroughTheLegacyApi(): void
+    {
+        $this->forge->failInstall = true;
+
+        $this->expectException(ApiException::class);
+        $this->expectExceptionMessage('Forge could not install the certificate on Forge server 1, site 10 (www.example.test) (status "failed").');
+        $this->legacy()->install($this->context(), self::certificate());
+    }
+
+    public function testFailsWhenActivationFailsThroughTheLegacyApi(): void
+    {
+        $this->forge->activateOnInstall = false;
+        $this->forge->failEnable = true;
+
+        $this->expectException(ApiException::class);
+        $this->expectExceptionMessage('Forge installed certificate 1000 on Forge server 1, site 10 (www.example.test) but did not activate it (status "failed-enabling").');
+        $this->legacy()->install($this->context(), self::certificate());
+    }
+
+    public function testProbesAndRemembersThroughTheLegacyApi(): void
+    {
+        $legacy = $this->legacy();
+        $legacy->remember($this->context());
+
+        self::assertEquals(new ProbeEndpoint('www.example.test', '192.0.2.10'), $legacy->probeEndpoint($this->context()));
+        self::assertSame('Forge server web-1, site www.example.test', $legacy->describe($this->context()));
+    }
+
+    private function legacy(): LaravelForge
+    {
+        return new LaravelForge($this->forge->legacyApi(), new ForgeTarget(1, 10, api: ForgeApiVersion::Legacy), $this->clock, 60);
     }
 
     private function forge(?string $domain = null, ?string $connectTo = null, int $timeout = 60): LaravelForge

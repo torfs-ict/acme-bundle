@@ -7,36 +7,47 @@ namespace TorfsIct\Acme\Testing;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use TorfsIct\Acme\LaravelForge\ForgeCredentials;
+use TorfsIct\Acme\LaravelForge\ForgeLegacyClient;
 use TorfsIct\Acme\LaravelForge\ForgeOrganizationClient;
 use TorfsIct\Acme\Util\ApiException;
 
 /**
  * Just enough of Laravel Forge, behind MockHttpClient, for the real clients
- * to install certificates: server 1 ("web-1", 192.0.2.10) with site 10
- * ("www.example.test") and the given domain records. Certificates install
- * in the background (two polls), and failures can be configured.
+ * to install certificates through either API: server 1 ("web-1",
+ * 192.0.2.10) with site 10 ("www.example.test") and the given domain
+ * records. Certificates install in the background (two polls), and failures
+ * can be configured.
  *
- * Use client() as the HTTP client of a ForgeApis, or api() directly.
+ * The organization API (/api/orgs/{organization}) keeps certificates per
+ * domain record, the legacy API (/api/v1) per site, as Forge does: one model
+ * behind both, answered in each API's own JSON.
+ *
+ * Use client() as the HTTP client of a ForgeApis, or api()/legacyApi().
  */
 final class FakeForgeApi
 {
     public const string TOKEN = 'forge-token';
     public const string ORGANIZATION = 'acme';
     public const string SERVER_ADDRESS = '192.0.2.10';
+    public const int SITE = 10;
 
-    /** @var array<int, array{site: int, domain: int, chain: string, status: string, active: bool, polls: int}> */
+    /** @var array<int, array{site: int, domain: int|null, chain: string, status: string, active: bool, polls: int}> domain null: installed through the legacy API */
     public array $certificates = [];
 
     /** @var list<int> */
     public array $deleted = [];
 
-    /** @var list<string> "METHOD path" of every request, the path below the API's base URL */
+    /**
+     * @var list<string> "METHOD path" of every request: the path below
+     *                   /api/orgs/{organization}, or for the legacy API below
+     *                   /api (so it starts with /v1)
+     */
     public array $requests = [];
 
     /** Forge ends up failing the install instead of installing. */
     public bool $failInstall = false;
 
-    /** Forge activates what it installed by itself, as asked. */
+    /** Forge activates what it installed by itself. */
     public bool $activateOnInstall = true;
 
     /** Activating marks the certificate "failed-enabling" instead. */
@@ -69,6 +80,9 @@ final class FakeForgeApi
         return new MockHttpClient(fn (string $method, string $url, array $options): MockResponse => $this->handle($method, $url, $options));
     }
 
+    /**
+     * The token and organization it accepts (any are, really).
+     */
     public function credentials(): ForgeCredentials
     {
         return new ForgeCredentials(self::TOKEN, self::ORGANIZATION);
@@ -79,18 +93,25 @@ final class FakeForgeApi
         return new ForgeOrganizationClient($this->client(), self::TOKEN, self::ORGANIZATION);
     }
 
+    public function legacyApi(): ForgeLegacyClient
+    {
+        return new ForgeLegacyClient($this->client(), self::TOKEN);
+    }
+
     /**
-     * The chain nginx would serve for a domain record.
+     * The chain nginx would serve for a domain record (organization API).
      */
     public function activeChain(int $domain): ?string
     {
-        foreach ($this->certificates as $certificate) {
-            if ($certificate['domain'] === $domain && $certificate['active']) {
-                return $certificate['chain'];
-            }
-        }
+        return $this->active(static fn (array $certificate): bool => $certificate['domain'] === $domain);
+    }
 
-        return null;
+    /**
+     * The chain nginx would serve for a site (legacy API).
+     */
+    public function activeSiteChain(int $site = self::SITE): ?string
+    {
+        return $this->active(static fn (array $certificate): bool => null === $certificate['domain'] && $certificate['site'] === $site);
     }
 
     /**
@@ -99,74 +120,125 @@ final class FakeForgeApi
     private function handle(string $method, string $url, array $options): MockResponse
     {
         $path = (string) parse_url($url, \PHP_URL_PATH);
-        if (1 !== preg_match('#^/api/orgs/[^/]+(/.*)$#', $path, $m)) {
-            return self::error(404, 'Not Found');
-        }
-        $path = $m[1];
-        $this->requests[] = $method.' '.$path;
+        $body = json_decode(\is_string($options['body'] ?? null) ? $options['body'] : '', true);
+        $body = \is_array($body) ? $body : [];
 
-        $site = '/servers/1/sites/10';
-        $domain = $site.'/domains/(\d+)';
+        if (1 === preg_match('#^/api/orgs/[^/]+(/.*)$#', $path, $m)) {
+            $this->requests[] = $method.' '.$m[1];
+
+            return $this->organization($method.' '.$m[1], $body);
+        }
+        if (1 === preg_match('#^/api(/v1/.*)$#', $path, $m)) {
+            $this->requests[] = $method.' '.$m[1];
+
+            return $this->legacy($method.' '.substr($m[1], 3), $body);
+        }
+
+        return self::error(404, 'Not Found');
+    }
+
+    /**
+     * @param array<array-key, mixed> $body
+     */
+    private function organization(string $request, array $body): MockResponse
+    {
+        $domain = '/servers/1/sites/10/domains/(\d+)';
+        $page = static fn (array $data): array => ['data' => $data, 'meta' => ['next_cursor' => null]];
 
         return match (true) {
-            'GET /servers' === $method.' '.$path => $this->servers(),
-            1 === preg_match('#^GET /servers/(\d+)$#', $method.' '.$path, $m) => '1' === $m[1] ? self::json(['data' => self::server()]) : self::error(404, 'Not Found'),
-            1 === preg_match('#^GET /servers/(\d+)/sites$#', $method.' '.$path, $m) => $this->sites((int) $m[1]),
-            'GET '.$site.'/domains' === $method.' '.$path => self::json(['data' => array_map(
+            'GET /servers' === $request => $this->servers(static fn (array $server): array => $page([self::organizationServer($server)])),
+            1 === preg_match('#^GET /servers/(\d+)$#', $request, $m) => '1' === $m[1] ? self::json(['data' => self::organizationServer(self::server())]) : self::error(404, 'Not Found'),
+            1 === preg_match('#^GET /servers/(\d+)/sites$#', $request, $m) => $this->sites((int) $m[1], static fn (array $sites): array => $page(array_map(
+                static fn (array $site): array => ['id' => $site['id'], 'type' => 'sites', 'attributes' => ['name' => $site['name']]],
+                $sites,
+            ))),
+            'GET /servers/1/sites/10/domains' === $request => self::json($page(array_map(
                 static fn (int $id, string $name): array => ['id' => $id, 'type' => 'domains', 'attributes' => ['name' => $name, 'type' => 'primary', 'status' => 'enabled']],
                 array_keys($this->domains),
                 $this->domains,
-            ), 'meta' => ['next_cursor' => null]]),
-            1 === preg_match('#^POST '.$domain.'/certificates$#', $method.' '.$path, $m) => $this->install((int) $m[1], $options),
-            1 === preg_match('#^GET '.$domain.'/certificates/(\d+)$#', $method.' '.$path, $m) => $this->certificate((int) $m[2]),
-            1 === preg_match('#^POST '.$domain.'/certificates/(\d+)/actions$#', $method.' '.$path, $m) => $this->enable((int) $m[2]),
-            1 === preg_match('#^DELETE '.$domain.'/certificates/(\d+)$#', $method.' '.$path, $m) => $this->delete((int) $m[2]),
+            ))),
+            1 === preg_match('#^POST '.$domain.'/certificates$#', $request, $m) => isset($this->domains[(int) $m[1]])
+                ? $this->install((int) $m[1], 'existing' === ($body['type'] ?? null) && \is_array($body['existing'] ?? null) ? $body['existing'] : [], $this->organizationCertificate(...), 201)
+                : self::error(404, 'Not Found'),
+            1 === preg_match('#^GET '.$domain.'/certificates/(\d+)$#', $request, $m) => $this->poll((int) $m[2], $this->organizationCertificate(...)),
+            1 === preg_match('#^POST '.$domain.'/certificates/(\d+)/actions$#', $request, $m) => 'enable' === ($body['action'] ?? null) ? $this->enable((int) $m[2]) : self::error(422, 'The given data was invalid.'),
+            1 === preg_match('#^DELETE '.$domain.'/certificates/(\d+)$#', $request, $m) => $this->delete((int) $m[2]),
             default => self::error(404, 'Not Found'),
         };
     }
 
-    private function servers(): MockResponse
+    /**
+     * @param array<array-key, mixed> $body
+     */
+    private function legacy(string $request, array $body): MockResponse
+    {
+        $site = '/servers/1/sites/10';
+
+        return match (true) {
+            'GET /servers' === $request => $this->servers(static fn (array $server): array => ['servers' => [$server]]),
+            1 === preg_match('#^GET /servers/(\d+)$#', $request, $m) => '1' === $m[1] ? self::json(['server' => self::server()]) : self::error(404, 'Not Found'),
+            1 === preg_match('#^GET /servers/(\d+)/sites$#', $request, $m) => $this->sites((int) $m[1], static fn (array $sites): array => ['sites' => $sites]),
+            'POST '.$site.'/certificates' === $request => $this->install(null, 'existing' === ($body['type'] ?? null) ? $body : [], $this->legacyCertificate(...), 200),
+            'GET '.$site.'/certificates' === $request => self::json(['certificates' => array_map(
+                $this->legacyCertificateFields(...),
+                array_keys(array_filter($this->certificates, static fn (array $certificate): bool => null === $certificate['domain'])),
+            )]),
+            1 === preg_match('#^GET '.$site.'/certificates/(\d+)$#', $request, $m) => $this->poll((int) $m[1], $this->legacyCertificate(...)),
+            1 === preg_match('#^POST '.$site.'/certificates/(\d+)/activate$#', $request, $m) => $this->enable((int) $m[1]),
+            1 === preg_match('#^DELETE '.$site.'/certificates/(\d+)$#', $request, $m) => $this->delete((int) $m[1]),
+            default => self::error(404, 'Not Found'),
+        };
+    }
+
+    /**
+     * @param \Closure(array<string, mixed>): array<string, mixed> $render
+     */
+    private function servers(\Closure $render): MockResponse
     {
         if (null !== $this->serversFailure) {
             return self::failure($this->serversFailure);
         }
 
-        return self::json(['data' => [self::server()], 'meta' => ['next_cursor' => null]]);
+        return self::json($render(self::server()));
     }
 
-    private function sites(int $server): MockResponse
+    /**
+     * @param \Closure(list<array{id: int, name: string}>): array<string, mixed> $render
+     */
+    private function sites(int $server, \Closure $render): MockResponse
     {
         if (null !== $this->sitesFailure) {
             return self::failure($this->sitesFailure);
         }
 
-        return self::json(['data' => 1 === $server ? [['id' => 10, 'type' => 'sites', 'attributes' => ['name' => 'www.example.test']]] : [], 'meta' => ['next_cursor' => null]]);
+        return self::json($render(1 === $server ? [['id' => self::SITE, 'name' => 'www.example.test']] : []));
     }
 
     /**
-     * @param array<array-key, mixed> $options
+     * @param array<array-key, mixed>             $pair   the certificate and key sent
+     * @param \Closure(int): array<string, mixed> $render
      */
-    private function install(int $domain, array $options): MockResponse
+    private function install(?int $domain, array $pair, \Closure $render, int $status): MockResponse
     {
-        $body = json_decode(\is_string($options['body'] ?? null) ? $options['body'] : '', true);
-        $existing = \is_array($body) ? ($body['existing'] ?? null) : null;
-        if (!\is_array($body) || 'existing' !== ($body['type'] ?? null) || !\is_array($existing) || !\is_string($existing['certificate'] ?? null) || !\is_string($existing['key'] ?? null)) {
+        if (!\is_string($pair['certificate'] ?? null) || !\is_string($pair['key'] ?? null)) {
             return self::error(422, 'The given data was invalid.');
-        }
-        if (!isset($this->domains[$domain])) {
-            return self::error(404, 'Not Found');
         }
         if (null !== $this->duringInstall) {
             ($this->duringInstall)();
         }
 
         $id = $this->nextId++;
-        $this->certificates[$id] = ['site' => 10, 'domain' => $domain, 'chain' => $existing['certificate'], 'status' => 'installing', 'active' => false, 'polls' => 0];
+        $this->certificates[$id] = ['site' => self::SITE, 'domain' => $domain, 'chain' => $pair['certificate'], 'status' => 'installing', 'active' => false, 'polls' => 0];
 
-        return self::json(['data' => $this->certificateBody($id, 'creating')], 201);
+        return self::json($render($id), $status);
     }
 
-    private function certificate(int $id): MockResponse
+    /**
+     * Forge installs in the background: the second look finds it done.
+     *
+     * @param \Closure(int): array<string, mixed> $render
+     */
+    private function poll(int $id, \Closure $render): MockResponse
     {
         if (!isset($this->certificates[$id])) {
             return self::error(404, 'Not Found');
@@ -179,7 +251,7 @@ final class FakeForgeApi
             }
         }
 
-        return self::json(['data' => $this->certificateBody($id, 'created')]);
+        return self::json($render($id));
     }
 
     private function enable(int $id): MockResponse
@@ -210,36 +282,97 @@ final class FakeForgeApi
         return new MockResponse('', ['http_code' => 204]);
     }
 
+    /**
+     * Only one certificate is active where it's installed: the domain record,
+     * or for the legacy API the site.
+     */
     private function activate(int $id): void
     {
+        $activated = $this->certificates[$id];
         foreach ($this->certificates as $otherId => $certificate) {
-            if ($certificate['domain'] === $this->certificates[$id]['domain']) {
+            if ($certificate['domain'] === $activated['domain'] && $certificate['site'] === $activated['site']) {
                 $this->certificates[$otherId]['active'] = $otherId === $id;
             }
         }
     }
 
     /**
-     * @return array<string, mixed>
+     * @param \Closure(array{site: int, domain: int|null, chain: string, status: string, active: bool, polls: int}): bool $where
      */
-    private function certificateBody(int $id, string $requestStatus): array
+    private function active(\Closure $where): ?string
     {
-        $certificate = $this->certificates[$id];
+        foreach ($this->certificates as $certificate) {
+            if ($certificate['active'] && $where($certificate)) {
+                return $certificate['chain'];
+            }
+        }
 
-        return ['id' => $id, 'type' => 'certificates', 'attributes' => [
-            'type' => 'existing',
-            'status' => $certificate['status'],
-            'request_status' => $requestStatus,
-            'active' => $certificate['active'],
-        ]];
+        return null;
     }
 
     /**
      * @return array<string, mixed>
      */
+    private function organizationCertificate(int $id): array
+    {
+        $certificate = $this->certificates[$id];
+
+        return ['data' => ['id' => $id, 'type' => 'certificates', 'attributes' => [
+            'type' => 'existing',
+            'status' => $certificate['status'],
+            'request_status' => 'installing' === $certificate['status'] && 0 === $certificate['polls'] ? 'creating' : 'created',
+            'active' => $certificate['active'],
+        ]]];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function legacyCertificate(int $id): array
+    {
+        return ['certificate' => $this->legacyCertificateFields($id)];
+    }
+
+    /**
+     * As the legacy documentation shows an existing certificate: its progress
+     * in request_status only, no status.
+     *
+     * @return array<string, mixed>
+     */
+    private function legacyCertificateFields(int $id): array
+    {
+        $certificate = $this->certificates[$id];
+
+        return [
+            'id' => $id,
+            'domain' => 'www.example.test',
+            'request_status' => match ($certificate['status']) {
+                'installing' => 'creating',
+                'installed' => 'created',
+                default => $certificate['status'],
+            },
+            'created_at' => '2026-01-01 00:00:00',
+            'existing' => true,
+            'active' => $certificate['active'],
+        ];
+    }
+
+    /**
+     * @return array{id: int, name: string, ip_address: string}
+     */
     private static function server(): array
     {
-        return ['id' => 1, 'type' => 'servers', 'attributes' => ['name' => 'web-1', 'ip_address' => self::SERVER_ADDRESS]];
+        return ['id' => 1, 'name' => 'web-1', 'ip_address' => self::SERVER_ADDRESS];
+    }
+
+    /**
+     * @param array<string, mixed> $server
+     *
+     * @return array<string, mixed>
+     */
+    private static function organizationServer(array $server): array
+    {
+        return ['id' => $server['id'], 'type' => 'servers', 'attributes' => ['name' => $server['name'], 'ip_address' => $server['ip_address']]];
     }
 
     /**

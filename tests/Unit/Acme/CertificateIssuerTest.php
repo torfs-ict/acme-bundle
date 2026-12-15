@@ -19,6 +19,8 @@ use TorfsIct\Acme\Acme\PendingOrder;
 use TorfsIct\Acme\Crypto\KeyType;
 use TorfsIct\Acme\Testing\FakeAcmeServer;
 use TorfsIct\Acme\Testing\RecordingDns01Solver;
+use TorfsIct\Acme\Testing\TestCa;
+use TorfsIct\Acme\Testing\TestCaHierarchy;
 use TorfsIct\Acme\Tests\Support\Base64UrlSecret;
 use TorfsIct\Acme\Tls\Certificate;
 
@@ -208,6 +210,47 @@ final class CertificateIssuerTest extends TestCase
         self::assertArrayNotHasKey('replaces', $this->server->newOrderPayloads[1]);
     }
 
+    public function testTakesTheAlternateChainThatGoesUpToThePreferredRoot(): void
+    {
+        $this->server->alternateChains = [TestCa::get()->pem.TestCa::get()->pem, TestCaHierarchy::get()->intermediatePem];
+
+        $issued = $this->issuer(null)->issue(['www.example.test'], KeyType::Ec256, null, static function (): void {}, preferredChain: 'hierarchy root');
+
+        self::assertSame(trim(TestCaHierarchy::get()->intermediatePem), self::top($issued->chainPem), 'the second alternate: its top certificate is issued by it');
+        self::assertContains('POST /cert/1/alt/0', $this->server->requests);
+        self::assertContains('POST /cert/1/alt/1', $this->server->requests);
+    }
+
+    public function testKeepsTheDefaultChainWhenItMatchesOrNothingDoes(): void
+    {
+        $this->server->alternateChains = [TestCaHierarchy::get()->intermediatePem];
+        $this->server->queueProblem('/cert/1/alt/0', 'serverInternal', 500);
+
+        $issued = $this->issuer(null)->issue(['www.example.test'], KeyType::Ec256, null, static function (): void {}, preferredChain: 'Hierarchy Root');
+        self::assertSame(trim(TestCa::get()->pem), self::top($issued->chainPem), 'the alternate failed to download');
+
+        $this->server->requests = [];
+        $issued = $this->issuer(null)->issue(['www.example.test'], KeyType::Ec256, null, static function (): void {}, preferredChain: 'Test CA');
+        self::assertSame(trim(TestCa::get()->pem), self::top($issued->chainPem));
+        self::assertNotContains('POST /cert/2/alt/0', $this->server->requests, 'the default goes up to it');
+    }
+
+    public function testFollowsOnlyAlternateLinksResolvingRelativeOnes(): void
+    {
+        [$leaf] = TestCa::get()->issue(['www.example.test']);
+        $this->server->alternateChains = [TestCaHierarchy::get()->intermediatePem];
+        $this->server->queue('/cert/1', new MockResponse($leaf.TestCa::get()->pem, ['response_headers' => [
+            'Replay-Nonce: nonce-cert',
+            'Link: <'.FakeAcmeServer::BASE.'/directory>;rel="index", </cert/1/alt/0>; rel="alternate up"',
+        ]]));
+
+        $issued = $this->issuer(null)->issue(['www.example.test'], KeyType::Ec256, null, static function (): void {}, preferredChain: 'Hierarchy Root');
+
+        self::assertSame(trim(TestCaHierarchy::get()->intermediatePem), self::top($issued->chainPem));
+        self::assertContains('POST /cert/1/alt/0', $this->server->requests);
+        self::assertNotContains('POST /directory', $this->server->requests, 'rel="index" is no alternate');
+    }
+
     public function testOtherNewOrderProblemsAreNotRetried(): void
     {
         $this->server->rejectReplaces = 'rateLimited';
@@ -219,6 +262,14 @@ final class CertificateIssuerTest extends TestCase
             self::assertTrue($e->isType('rateLimited'));
         }
         self::assertCount(1, $this->server->newOrderPayloads);
+    }
+
+    private static function top(string $chain): string
+    {
+        $certificates = Certificate::splitChain($chain);
+        $top = end($certificates);
+
+        return false === $top ? '' : trim($top);
     }
 
     private function issuer(?Dns01Solver $solver, int $timeout = 60): CertificateIssuer

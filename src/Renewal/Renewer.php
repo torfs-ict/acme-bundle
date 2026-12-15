@@ -11,6 +11,7 @@ use TorfsIct\Acme\Acme\IssuedCertificate;
 use TorfsIct\Acme\Acme\OrderInvalid;
 use TorfsIct\Acme\Acme\OrderStillPending;
 use TorfsIct\Acme\Acme\PendingOrder;
+use TorfsIct\Acme\Acme\PreferredChain;
 use TorfsIct\Acme\Acme\RenewalInfo;
 use TorfsIct\Acme\AcmeProvider\AcmeProviderException;
 use TorfsIct\Acme\Provisioner\InstallContext;
@@ -245,6 +246,7 @@ final class Renewer
                 },
                 $replaces,
                 $account->getProfile(),
+                $account->getPreferredChain(),
             );
         } catch (OrderStillPending $e) {
             $report->outcome = Outcome::Pending;
@@ -269,6 +271,11 @@ final class Renewer
         }
         if (null !== $certificate->getOrderNotBefore()) {
             $this->store->holdOrdersUntil($certificate, null);
+        }
+
+        $preferred = $account->getPreferredChain();
+        if (null !== $preferred && !PreferredChain::matches($issued->chainPem, $preferred)) {
+            $report->notes[] = \sprintf('None of the CA\'s chains goes up to "%s"; kept its default chain.', $preferred);
         }
 
         return $this->keep($certificate, $issued, $report);

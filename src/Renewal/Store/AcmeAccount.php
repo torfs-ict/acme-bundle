@@ -20,6 +20,13 @@ interface AcmeAccount
     public function getProfile(): ?string;
 
     /**
+     * The root or top intermediate the certificate chain should go up to
+     * when the CA offers alternate chains (e.g. "ISRG Root X1"), or null for
+     * the CA's default chain.
+     */
+    public function getPreferredChain(): ?string;
+
+    /**
      * The account key's PEM, encrypted with the SecretCipher; null until first used.
      */
     public function getEncryptedKey(): ?string;

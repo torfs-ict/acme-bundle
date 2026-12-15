@@ -75,6 +75,16 @@ final class RenewerTest extends TestCase
         self::assertSame('1000', $this->target->state[LaravelForge::INSTALLED_ID] ?? null, 'the provisioner\'s state is saved');
     }
 
+    public function testSaysWhenNoChainGoesUpToThePreferredOne(): void
+    {
+        $this->account->preferredChain = 'ISRG Root X1';
+
+        $report = $this->renewer()->run($this->certificate, force: true);
+
+        self::assertSame(Outcome::Renewed, $report->outcome, implode('; ', $report->errors));
+        self::assertContains('None of the CA\'s chains goes up to "ISRG Root X1"; kept its default chain.', $report->notes);
+    }
+
     public function testSavesThePendingOrderBeforeTheCaProcessesIt(): void
     {
         $report = $this->renewer()->run($this->certificate, force: true);

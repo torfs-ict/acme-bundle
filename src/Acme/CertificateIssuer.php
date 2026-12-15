@@ -24,7 +24,8 @@ final class CertificateIssuer
 
     /**
      * @param non-empty-list<string>       $domains
-     * @param \Closure(PendingOrder): void $persist called once the order exists, before anything can fail
+     * @param \Closure(PendingOrder): void $persist        called once the order exists, before anything can fail
+     * @param string|null                  $preferredChain the issuer name of the chain to take, when the CA offers several
      *
      * @throws OrderStillPending when the CA hasn't finished within the timeout
      * @throws OrderInvalid      when the CA rejected the order (drop the pending order)
@@ -37,6 +38,7 @@ final class CertificateIssuer
         \Closure $persist,
         ?string $replaces = null,
         ?string $profile = null,
+        ?string $preferredChain = null,
     ): IssuedCertificate {
         if (null !== $resume) {
             $keyPem = $resume->keyPem;
@@ -72,7 +74,7 @@ final class CertificateIssuer
             throw new AcmeException(\sprintf('The ACME order %s ended as "%s": %s', $order->url, $order->status, $order->error ?? 'no error detail'));
         }
 
-        return new IssuedCertificate($this->acme->downloadCertificate($order->certificate), $keyPem);
+        return new IssuedCertificate($this->acme->downloadCertificate($order->certificate, $preferredChain), $keyPem);
     }
 
     private function resume(PendingOrder $resume): Order

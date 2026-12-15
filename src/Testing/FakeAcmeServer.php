@@ -48,6 +48,9 @@ final class FakeAcmeServer
     public bool $externalAccountRequired = true;
     public bool $ari = true;
 
+    /** @var list<string> issuer domain names the directory lists for CAA (meta.caaIdentities) */
+    public array $caaIdentities = [];
+
     /** @var array<string, string> profiles the directory lists (meta.profiles), name => description */
     public array $profiles = [];
 
@@ -111,7 +114,7 @@ final class FakeAcmeServer
                 'newNonce' => self::BASE.'/nonce',
                 'newAccount' => self::BASE.'/new-account',
                 'newOrder' => self::BASE.'/new-order',
-                'meta' => ['externalAccountRequired' => $this->externalAccountRequired] + ([] === $this->profiles ? [] : ['profiles' => $this->profiles]),
+                'meta' => ['externalAccountRequired' => $this->externalAccountRequired] + ([] === $this->profiles ? [] : ['profiles' => $this->profiles]) + ([] === $this->caaIdentities ? [] : ['caaIdentities' => $this->caaIdentities]),
             ] + ($this->ari ? ['renewalInfo' => self::BASE.'/renewal-info'] : [])),
             '/nonce' === $path => new MockResponse('', ['http_code' => 200, 'response_headers' => ['Replay-Nonce' => 'nonce-'.++$this->nonce]]),
             '/new-account' === $path => $this->newAccount($payload),

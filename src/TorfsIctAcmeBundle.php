@@ -11,6 +11,7 @@ use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigura
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
+use TorfsIct\Acme\Dns\CaaCheck;
 use TorfsIct\Acme\Dns\DohResolver;
 use TorfsIct\Acme\Dns\PropagationWaiter;
 use TorfsIct\Acme\LaravelForge\ForgeApis;
@@ -66,6 +67,7 @@ final class TorfsIctAcmeBundle extends AbstractBundle
 
         $services->set(DohResolver::class)->args([$http]);
         $services->set(PropagationWaiter::class)->args([service(DohResolver::class), $clock]);
+        $services->set(CaaCheck::class)->args([service(DohResolver::class)]);
         $services->set(ChainVerifier::class)->args([$config['ca_file']]);
         $services->set(ChainCompleter::class)->args([$http, service(ChainVerifier::class)]);
         $services->set(TlsProbe::class)->args([10.0, $config['ca_file']]);
@@ -86,6 +88,7 @@ final class TorfsIctAcmeBundle extends AbstractBundle
             service(CertificateStore::class),
             service(AcmeAccountResolver::class),
             service(ChallengeSolverFactory::class),
+            service(CaaCheck::class),
             service(TargetProvisioning::class),
             service(CertificateProbe::class),
             service(ChainCompleter::class),

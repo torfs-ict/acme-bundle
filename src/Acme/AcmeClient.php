@@ -196,6 +196,20 @@ final class AcmeClient
     }
 
     /**
+     * The issuer domain names the CA recognises in CAA records (RFC 8555
+     * §7.1.1, e.g. letsencrypt.org); empty when the directory lists none.
+     *
+     * @return list<string>
+     */
+    public function caaIdentities(): array
+    {
+        $meta = $this->directory()['meta'] ?? [];
+        $identities = \is_array($meta) ? $meta['caaIdentities'] ?? [] : [];
+
+        return \is_array($identities) ? array_values(array_filter($identities, \is_string(...))) : [];
+    }
+
+    /**
      * The profiles the CA offers (draft-ietf-acme-profiles), name => description;
      * empty when the directory lists none.
      *

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TorfsIct\Acme\Renewal;
 
 use Symfony\Component\Clock\ClockInterface;
+use TorfsIct\Acme\Acme\AcmeClient;
 use TorfsIct\Acme\Acme\AcmeException;
 use TorfsIct\Acme\Acme\CertificateIssuer;
 use TorfsIct\Acme\Acme\IssuedCertificate;
@@ -14,6 +15,7 @@ use TorfsIct\Acme\Acme\PendingOrder;
 use TorfsIct\Acme\Acme\PreferredChain;
 use TorfsIct\Acme\Acme\RenewalInfo;
 use TorfsIct\Acme\AcmeProvider\AcmeProviderException;
+use TorfsIct\Acme\Dns\CaaCheck;
 use TorfsIct\Acme\Provisioner\InstallContext;
 use TorfsIct\Acme\Provisioner\Provisioner;
 use TorfsIct\Acme\Renewal\Store\CertificateStore;
@@ -27,6 +29,7 @@ use TorfsIct\Acme\Tls\CertificateProbe;
 use TorfsIct\Acme\Tls\ChainCompleter;
 use TorfsIct\Acme\Tls\CompletedChain;
 use TorfsIct\Acme\Tls\ProbeResult;
+use TorfsIct\Acme\Util\ApiException;
 
 /**
  * One certificate, one run: look at what every target serves, decide whether
@@ -49,6 +52,7 @@ final class Renewer
         private readonly CertificateStore $store,
         private readonly AcmeAccountResolver $accounts,
         private readonly ChallengeSolverFactory $challenges,
+        private readonly CaaCheck $caa,
         private readonly TargetProvisioning $targets,
         private readonly CertificateProbe $probe,
         private readonly ChainCompleter $chains,
@@ -148,6 +152,12 @@ final class Renewer
             if ($dryRun) {
                 $report->outcome = Outcome::Due;
                 $report->notes[] = 'a new certificate is due: '.$why;
+                if (null === $pending) {
+                    $caa = $this->caaProblem($certificate, null, $report);
+                    if (null !== $caa) {
+                        $report->notes[] = 'the order would fail: '.$caa;
+                    }
+                }
                 $report->targets = $this->statuses($certificate, $probes);
 
                 return;
@@ -235,6 +245,15 @@ final class Renewer
             ? null
             : new PendingOrder($pendingUrl, $this->cipher->decrypt($pendingKey), $certificate->getPendingSince() ?? $this->clock->now());
 
+        if (null === $resume) {
+            $caa = $this->caaProblem($certificate, $acme, $report);
+            if (null !== $caa) {
+                $report->fail($caa);
+
+                return null;
+            }
+        }
+
         try {
             $issued = $issuer->issue(
                 $certificate->getDomains(),
@@ -315,6 +334,24 @@ final class Renewer
         $this->noteCompleted($certificate, $chain, $report);
 
         return $version;
+    }
+
+    /**
+     * Why the CA's CAA identities may not issue for the certificate's domains;
+     * a lookup that fails is only a note - the CA checks CAA itself. Without a
+     * client (a dry run), one that only reads the CA's directory.
+     */
+    private function caaProblem(ManagedCertificate $certificate, ?AcmeClient $acme, CertificateReport $report): ?string
+    {
+        try {
+            $acme ??= $this->accounts->directoryClient($certificate->getAccount());
+
+            return $this->caa->problem($certificate->getDomains(), $acme->caaIdentities());
+        } catch (ApiException|AcmeException|AcmeProviderException $e) {
+            $report->notes[] = 'CAA lookup failed, ordering anyway: '.$e->getMessage();
+
+            return null;
+        }
     }
 
     private function noteCompleted(ManagedCertificate $certificate, CompletedChain $chain, CertificateReport $report): void

@@ -12,6 +12,7 @@ use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 use TorfsIct\Acme\AcmeProvider\ExternalAccountBinding;
 use TorfsIct\Acme\ChallengeProvider\ChallengeProvider;
+use TorfsIct\Acme\Dns\CaaCheck;
 use TorfsIct\Acme\Dns\DohResolver;
 use TorfsIct\Acme\Dns\PropagationWaiter;
 use TorfsIct\Acme\GenericAcme\GenericAcme;
@@ -101,6 +102,7 @@ trait RenewalWorld
             $this->store,
             new AcmeAccounts($this->acmeHttp(), new InMemoryAcmeProviders(), $this->accountStore, $this->cipher),
             new DefaultChallengeSolverFactory(new ChallengeProviderList(...$this->challengeProviders), $this->propagationWaiter()),
+            new CaaCheck(new DohResolver($this->publicDns)),
             new InMemoryTargetProvisioning(),
             $probe,
             new ChainCompleter($this->caIssuers, $chainVerifier ?? TestCa::get()->chainVerifier()),

@@ -125,7 +125,7 @@ final readonly class DoctrineCertificateStore implements CertificateStore
 ```php
 $renewer = new Renewer($store, new AcmeAccounts($http, $providers, $accountStore, $cipher),
     new DefaultChallengeSolverFactory($challengeProviders, new PropagationWaiter(new DohResolver($http), $clock)),
-    $targets, new TlsProbe(), new ChainCompleter($http, new ChainVerifier()), $cipher, $clock);
+    new CaaCheck(new DohResolver($http)), $targets, new TlsProbe(), new ChainCompleter($http, new ChainVerifier()), $cipher, $clock);
 
 $renewer->setLogger(fn (string $line) => $output->writeln($line));
 $report = $renewer->run($certificate);          // or run($certificate, force: true), or status($certificate)

@@ -45,6 +45,7 @@ final class ReportFormatterTest extends TestCase
         $renewed->issuedSerial = 'C0FFEE';
         $renewed->reason = 'ARI window opened';
         $renewed->renewAt = new \DateTimeImmutable('2026-05-30 00:00:00 UTC');
+        $renewed->explanationUrl = 'https://ca.example.test/incident';
         $renewed->notes[] = 'resumed the pending order';
         $renewed->targets[] = new TargetStatus('forge example/idp', CertificateReportTest::probe(90), 'installed certificate 12', null);
         $renewed->targets[] = new TargetStatus('cloudflare idp.example.test', CertificateReportTest::probe(90, trusted: false, error: 'self-signed'), null, null);
@@ -65,6 +66,7 @@ final class ReportFormatterTest extends TestCase
               ! cloudflare idp.example.test: the served certificate does not verify: self-signed
               New certificate: serial C0FFEE
               Renewal: ARI window opened (due 2026-05-30)
+              The CA's explanation: https://ca.example.test/incident
               - resumed the pending order
               * forge example/idp
                   serves idp.example.test, serial C0FFEE, issued by Test CA (Test Org), expires 2026-08-30 (90.0 days)

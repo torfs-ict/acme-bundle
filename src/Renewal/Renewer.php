@@ -128,6 +128,7 @@ final class Renewer
         $decision = $this->policy->decide($current, $certificate->getDomains(), RenewBefore::parse($certificate->getRenewBefore()), $ari, $now);
         $report->reason = $decision->reason;
         $report->renewAt = $decision->renewAt;
+        $report->explanationUrl = $decision->explanationUrl;
         $report->pendingSince = $certificate->getPendingSince();
 
         $pending = $certificate->getPendingOrderUrl();

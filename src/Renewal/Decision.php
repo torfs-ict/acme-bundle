@@ -10,6 +10,8 @@ final readonly class Decision
         public bool $due,
         public string $reason,
         public ?\DateTimeImmutable $renewAt,
+        /** The CA's explanation when ARI decides (RFC 9773 explanationURL), usually for an incident. */
+        public ?string $explanationUrl = null,
     ) {
     }
 }

@@ -39,11 +39,17 @@ final class FakeAcmeServer
     /** The problem type newOrder answers an order that replaces a certificate with, or null to accept it. */
     public ?string $rejectReplaces = null;
 
+    /** @var list<string> alternate chains (RFC 8555 §7.4.2): the certificates each one has after the leaf */
+    public array $alternateChains = [];
+
     /** Retry-After header on order responses. */
     public ?string $retryAfter = null;
 
     public bool $externalAccountRequired = true;
     public bool $ari = true;
+
+    /** @var list<string> issuer domain names the directory lists for CAA (meta.caaIdentities) */
+    public array $caaIdentities = [];
 
     /** @var array<string, string> profiles the directory lists (meta.profiles), name => description */
     public array $profiles = [];
@@ -108,7 +114,7 @@ final class FakeAcmeServer
                 'newNonce' => self::BASE.'/nonce',
                 'newAccount' => self::BASE.'/new-account',
                 'newOrder' => self::BASE.'/new-order',
-                'meta' => ['externalAccountRequired' => $this->externalAccountRequired] + ([] === $this->profiles ? [] : ['profiles' => $this->profiles]),
+                'meta' => ['externalAccountRequired' => $this->externalAccountRequired] + ([] === $this->profiles ? [] : ['profiles' => $this->profiles]) + ([] === $this->caaIdentities ? [] : ['caaIdentities' => $this->caaIdentities]),
             ] + ($this->ari ? ['renewalInfo' => self::BASE.'/renewal-info'] : [])),
             '/nonce' === $path => new MockResponse('', ['http_code' => 200, 'response_headers' => ['Replay-Nonce' => 'nonce-'.++$this->nonce]]),
             '/new-account' === $path => $this->newAccount($payload),
@@ -121,7 +127,11 @@ final class FakeAcmeServer
             str_starts_with($path, '/authz-valid/') => $this->json(['status' => 'valid', 'identifier' => ['type' => 'dns', 'value' => substr($path, \strlen('/authz-valid/'))], 'challenges' => []]),
             1 === preg_match('#^/chall/(\d+)$#', $path, $m) => $this->challenge((int) $m[1]),
             1 === preg_match('#^/finalize/(\d+)$#', $path, $m) => $this->finalize((int) $m[1], $payload),
-            1 === preg_match('#^/cert/(\d+)$#', $path, $m) => new MockResponse((string) $this->orders[(int) $m[1]]['cert'].TestCa::get()->pem, ['response_headers' => ['Replay-Nonce' => 'nonce-'.++$this->nonce]]),
+            1 === preg_match('#^/cert/(\d+)$#', $path, $m) => new MockResponse((string) $this->orders[(int) $m[1]]['cert'].TestCa::get()->pem, ['response_headers' => [
+                'Replay-Nonce: nonce-'.++$this->nonce,
+                ...array_map(static fn (int $n): string => \sprintf('Link: <%s/cert/%d/alt/%d>;rel="alternate"', self::BASE, $m[1], $n), array_keys($this->alternateChains)),
+            ]]),
+            1 === preg_match('#^/cert/(\d+)/alt/(\d+)$#', $path, $m) && isset($this->alternateChains[(int) $m[2]]) => new MockResponse((string) $this->orders[(int) $m[1]]['cert'].$this->alternateChains[(int) $m[2]], ['response_headers' => ['Replay-Nonce' => 'nonce-'.++$this->nonce]]),
             default => new MockResponse('{"type":"urn:ietf:params:acme:error:malformed","detail":"unknown path"}', ['http_code' => 404]),
         };
     }

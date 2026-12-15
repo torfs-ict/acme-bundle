@@ -5,14 +5,17 @@ declare(strict_types=1);
 namespace TorfsIct\Acme\Renewal;
 
 use Symfony\Component\Clock\ClockInterface;
+use TorfsIct\Acme\Acme\AcmeClient;
 use TorfsIct\Acme\Acme\AcmeException;
 use TorfsIct\Acme\Acme\CertificateIssuer;
 use TorfsIct\Acme\Acme\IssuedCertificate;
 use TorfsIct\Acme\Acme\OrderInvalid;
 use TorfsIct\Acme\Acme\OrderStillPending;
 use TorfsIct\Acme\Acme\PendingOrder;
+use TorfsIct\Acme\Acme\PreferredChain;
 use TorfsIct\Acme\Acme\RenewalInfo;
 use TorfsIct\Acme\AcmeProvider\AcmeProviderException;
+use TorfsIct\Acme\Dns\CaaCheck;
 use TorfsIct\Acme\Provisioner\InstallContext;
 use TorfsIct\Acme\Provisioner\Provisioner;
 use TorfsIct\Acme\Renewal\Store\CertificateStore;
@@ -26,6 +29,7 @@ use TorfsIct\Acme\Tls\CertificateProbe;
 use TorfsIct\Acme\Tls\ChainCompleter;
 use TorfsIct\Acme\Tls\CompletedChain;
 use TorfsIct\Acme\Tls\ProbeResult;
+use TorfsIct\Acme\Util\ApiException;
 
 /**
  * One certificate, one run: look at what every target serves, decide whether
@@ -48,6 +52,7 @@ final class Renewer
         private readonly CertificateStore $store,
         private readonly AcmeAccountResolver $accounts,
         private readonly ChallengeSolverFactory $challenges,
+        private readonly CaaCheck $caa,
         private readonly TargetProvisioning $targets,
         private readonly CertificateProbe $probe,
         private readonly ChainCompleter $chains,
@@ -111,6 +116,34 @@ final class Renewer
         return $this->run($certificate, dryRun: true);
     }
 
+    /**
+     * Whether the certificate needs an order now, judged from the stored
+     * certificate and the CA's ARI window alone - no probes, so it's cheap
+     * enough to ask every hour (say, for short-lived certificates). A pending
+     * order always does; a new one doesn't while the CA's rate limit holds
+     * it. Without a stored certificate, one is needed.
+     */
+    public function needsOrder(ManagedCertificate $certificate): bool
+    {
+        if (null !== $certificate->getPendingOrderUrl()) {
+            return true;
+        }
+        $now = $this->clock->now();
+        $notBefore = $certificate->getOrderNotBefore();
+        if (null !== $notBefore && $now < $notBefore) {
+            return false;
+        }
+        $stored = $certificate->getCurrent();
+        if (null === $stored) {
+            return true;
+        }
+
+        $current = TlsCertificate::fromPem($stored->getChainPem());
+        $ari = $this->renewalInfo($certificate, $current, new CertificateReport($certificate->getName(), $certificate->getDomains()));
+
+        return $this->policy->decide($current, $certificate->getDomains(), RenewBefore::parse($certificate->getRenewBefore()), $ari, $now)->due;
+    }
+
     private function process(ManagedCertificate $certificate, CertificateReport $report, bool $force, bool $dryRun, int $orderTimeoutSeconds): void
     {
         $now = $this->clock->now();
@@ -128,6 +161,7 @@ final class Renewer
         $decision = $this->policy->decide($current, $certificate->getDomains(), RenewBefore::parse($certificate->getRenewBefore()), $ari, $now);
         $report->reason = $decision->reason;
         $report->renewAt = $decision->renewAt;
+        $report->explanationUrl = $decision->explanationUrl;
         $report->pendingSince = $certificate->getPendingSince();
 
         $pending = $certificate->getPendingOrderUrl();
@@ -146,6 +180,12 @@ final class Renewer
             if ($dryRun) {
                 $report->outcome = Outcome::Due;
                 $report->notes[] = 'a new certificate is due: '.$why;
+                if (null === $pending) {
+                    $caa = $this->caaProblem($certificate, null, $report);
+                    if (null !== $caa) {
+                        $report->notes[] = 'the order would fail: '.$caa;
+                    }
+                }
                 $report->targets = $this->statuses($certificate, $probes);
 
                 return;
@@ -233,6 +273,15 @@ final class Renewer
             ? null
             : new PendingOrder($pendingUrl, $this->cipher->decrypt($pendingKey), $certificate->getPendingSince() ?? $this->clock->now());
 
+        if (null === $resume) {
+            $caa = $this->caaProblem($certificate, $acme, $report);
+            if (null !== $caa) {
+                $report->fail($caa);
+
+                return null;
+            }
+        }
+
         try {
             $issued = $issuer->issue(
                 $certificate->getDomains(),
@@ -244,6 +293,7 @@ final class Renewer
                 },
                 $replaces,
                 $account->getProfile(),
+                $account->getPreferredChain(),
             );
         } catch (OrderStillPending $e) {
             $report->outcome = Outcome::Pending;
@@ -268,6 +318,11 @@ final class Renewer
         }
         if (null !== $certificate->getOrderNotBefore()) {
             $this->store->holdOrdersUntil($certificate, null);
+        }
+
+        $preferred = $account->getPreferredChain();
+        if (null !== $preferred && !PreferredChain::matches($issued->chainPem, $preferred)) {
+            $report->notes[] = \sprintf('None of the CA\'s chains goes up to "%s"; kept its default chain.', $preferred);
         }
 
         return $this->keep($certificate, $issued, $report);
@@ -307,6 +362,24 @@ final class Renewer
         $this->noteCompleted($certificate, $chain, $report);
 
         return $version;
+    }
+
+    /**
+     * Why the CA's CAA identities may not issue for the certificate's domains;
+     * a lookup that fails is only a note - the CA checks CAA itself. Without a
+     * client (a dry run), one that only reads the CA's directory.
+     */
+    private function caaProblem(ManagedCertificate $certificate, ?AcmeClient $acme, CertificateReport $report): ?string
+    {
+        try {
+            $acme ??= $this->accounts->directoryClient($certificate->getAccount());
+
+            return $this->caa->problem($certificate->getDomains(), $acme->caaIdentities());
+        } catch (ApiException|AcmeException|AcmeProviderException $e) {
+            $report->notes[] = 'CAA lookup failed, ordering anyway: '.$e->getMessage();
+
+            return null;
+        }
     }
 
     private function noteCompleted(ManagedCertificate $certificate, CompletedChain $chain, CertificateReport $report): void

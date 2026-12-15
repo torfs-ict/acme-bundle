@@ -57,6 +57,19 @@ final class DuePolicyTest extends TestCase
         self::assertFalse($policy->decide($certificate, ['www.example.test'], RenewBefore::default(), $late, $now->modify('+55 days'))->due);
     }
 
+    public function testCarriesTheCasExplanationOfAnAriWindow(): void
+    {
+        $certificate = self::certificate(['www.example.test'], 90);
+        $now = $certificate->notBefore->modify('+10 days');
+        $incident = new RenewalInfo($now->modify('-1 hour'), $now->modify('+1 day'), 'https://ca.example.test/incident');
+
+        $decision = new DuePolicy()->decide($certificate, ['www.example.test'], RenewBefore::default(), $incident, $now);
+
+        self::assertTrue($decision->due);
+        self::assertSame('https://ca.example.test/incident', $decision->explanationUrl);
+        self::assertNull(new DuePolicy()->decide($certificate, ['www.example.test'], RenewBefore::default(), null, $now)->explanationUrl);
+    }
+
     public function testIgnoresAnAriWindowThatOpensAfterExpiry(): void
     {
         $certificate = self::certificate(['www.example.test'], 90);

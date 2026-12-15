@@ -75,6 +75,68 @@ final class RenewerTest extends TestCase
         self::assertSame('1000', $this->target->state[LaravelForge::INSTALLED_ID] ?? null, 'the provisioner\'s state is saved');
     }
 
+    public function testTellsCheaplyWhetherAnOrderIsNeeded(): void
+    {
+        self::assertTrue($this->renewer()->needsOrder($this->certificate), 'nothing issued yet');
+
+        $report = $this->renewer()->run($this->certificate, force: true);
+        self::assertSame(Outcome::Renewed, $report->outcome, implode('; ', $report->errors));
+        $this->acme->requests = [];
+        $this->forge->requests = [];
+        self::assertFalse($this->renewer()->needsOrder($this->certificate), 'a fresh certificate');
+        self::assertContains('GET /renewal-info/'.TlsCertificate::fromPem((string) $this->certificate->getCurrent()?->getChainPem())->certId(), $this->acme->requests, 'ARI is asked');
+        self::assertSame([], $this->forge->requests, 'no target is touched');
+
+        $this->clock->modify('+80 days');
+        self::assertTrue($this->renewer()->needsOrder($this->certificate), 'due by its lifetime');
+
+        $this->certificate->orderNotBefore = $this->clock->now()->modify('+1 hour');
+        self::assertFalse($this->renewer()->needsOrder($this->certificate), 'held by the CA\'s rate limit');
+
+        $this->certificate->pendingOrderUrl = FakeAcmeServer::BASE.'/order/9';
+        self::assertTrue($this->renewer()->needsOrder($this->certificate), 'a pending order is resumed despite the hold');
+    }
+
+    public function testDoesNotOrderWhatCaaRecordsForbid(): void
+    {
+        $this->acme->caaIdentities = ['ca.test'];
+        $this->publicDns = new MockHttpClient(static fn (string $method, string $url): MockResponse => new MockResponse(json_encode(['Status' => 0, 'Answer' => str_contains($url, 'name=example.test&') ? [['type' => 257, 'data' => '0 issue "other-ca.test"']] : []], \JSON_THROW_ON_ERROR)));
+
+        $dryRun = $this->renewer()->run($this->certificate, force: true, dryRun: true);
+        self::assertContains('the order would fail: CAA records at example.test don\'t let ca.test issue for www.example.test: 0 issue "other-ca.test"', $dryRun->notes);
+
+        $report = $this->renewer()->run($this->certificate, force: true);
+
+        self::assertSame(Outcome::Failed, $report->outcome);
+        self::assertSame(['CAA records at example.test don\'t let ca.test issue for www.example.test: 0 issue "other-ca.test"'], $report->errors);
+        self::assertSame([], $this->acme->newOrderPayloads, 'no order placed');
+        self::assertNull($this->certificate->getPendingOrderUrl());
+    }
+
+    public function testOrdersAnywayWhenCaaCannotBeLookedUp(): void
+    {
+        $this->acme->caaIdentities = ['ca.test'];
+        $this->publicDns = new MockHttpClient(static fn (): MockResponse => new MockResponse('', ['http_code' => 503]));
+
+        $dryRun = $this->renewer()->run($this->certificate, force: true, dryRun: true);
+        self::assertContains('CAA lookup failed, ordering anyway: DNS-over-HTTPS CAA www.example.test: HTTP 503', $dryRun->notes);
+
+        $report = $this->renewer()->run($this->certificate, force: true);
+
+        self::assertSame(Outcome::Renewed, $report->outcome, implode('; ', $report->errors));
+        self::assertContains('CAA lookup failed, ordering anyway: DNS-over-HTTPS CAA www.example.test: HTTP 503', $report->notes);
+    }
+
+    public function testSaysWhenNoChainGoesUpToThePreferredOne(): void
+    {
+        $this->account->preferredChain = 'ISRG Root X1';
+
+        $report = $this->renewer()->run($this->certificate, force: true);
+
+        self::assertSame(Outcome::Renewed, $report->outcome, implode('; ', $report->errors));
+        self::assertContains('None of the CA\'s chains goes up to "ISRG Root X1"; kept its default chain.', $report->notes);
+    }
+
     public function testSavesThePendingOrderBeforeTheCaProcessesIt(): void
     {
         $report = $this->renewer()->run($this->certificate, force: true);

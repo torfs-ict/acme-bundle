@@ -40,10 +40,10 @@ final class DuePolicy
             // ARI overrides the lifetime rule both ways: earlier for e.g. a mass
             // revocation, later when the CA spreads renewals out.
             if ($ari->isDue($now)) {
-                return new Decision(true, \sprintf('the CA\'s renewal window (ARI) opened on %s', $ari->start->format('Y-m-d H:i')), $ari->start);
+                return new Decision(true, \sprintf('the CA\'s renewal window (ARI) opened on %s', $ari->start->format('Y-m-d H:i')), $ari->start, $ari->explanationUrl);
             }
 
-            return new Decision(false, \sprintf('renewal window (ARI) opens %s', $ari->start->format('Y-m-d H:i')), $ari->start);
+            return new Decision(false, \sprintf('renewal window (ARI) opens %s', $ari->start->format('Y-m-d H:i')), $ari->start, $ari->explanationUrl);
         }
 
         if ($now >= $renewAt) {

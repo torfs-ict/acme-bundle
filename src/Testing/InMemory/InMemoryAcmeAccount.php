@@ -24,6 +24,7 @@ final class InMemoryAcmeAccount implements AcmeAccount
         public string $name = 'ca',
         public string $email = 'ops@example.test',
         public ?string $profile = null,
+        public ?string $preferredChain = null,
     ) {
     }
 
@@ -40,6 +41,11 @@ final class InMemoryAcmeAccount implements AcmeAccount
     public function getProfile(): ?string
     {
         return $this->profile;
+    }
+
+    public function getPreferredChain(): ?string
+    {
+        return $this->preferredChain;
     }
 
     public function getEncryptedKey(): ?string

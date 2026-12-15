@@ -115,11 +115,31 @@ final class AcmeClient
     }
 
     /**
-     * The PEM chain: leaf first, then the intermediates.
+     * The PEM chain: leaf first, then the intermediates. With a preferred
+     * chain, the first of the CA's alternates (Link rel="alternate") that
+     * goes up to it, when the default doesn't; otherwise the default.
      */
-    public function downloadCertificate(string $url): string
+    public function downloadCertificate(string $url, ?string $preferredChain = null): string
     {
-        return $this->post($url, null, accept: 'application/pem-certificate-chain')->getContent();
+        $response = $this->post($url, null, accept: 'application/pem-certificate-chain');
+        $chain = $response->getContent();
+        if (null === $preferredChain || PreferredChain::matches($chain, $preferredChain)) {
+            return $chain;
+        }
+
+        foreach ($this->links($response, $url, 'alternate') as $alternate) {
+            try {
+                $candidate = $this->post($alternate, null, accept: 'application/pem-certificate-chain')->getContent();
+            } catch (AcmeException|HttpException) {
+                // One the CA can't hand out right now: the default still works.
+                continue;
+            }
+            if (PreferredChain::matches($candidate, $preferredChain)) {
+                return $candidate;
+            }
+        }
+
+        return $chain;
     }
 
     /**
@@ -173,6 +193,20 @@ final class AcmeClient
         $meta = $this->directory()['meta'] ?? [];
 
         return \is_array($meta) && true === ($meta['externalAccountRequired'] ?? false);
+    }
+
+    /**
+     * The issuer domain names the CA recognises in CAA records (RFC 8555
+     * §7.1.1, e.g. letsencrypt.org); empty when the directory lists none.
+     *
+     * @return list<string>
+     */
+    public function caaIdentities(): array
+    {
+        $meta = $this->directory()['meta'] ?? [];
+        $identities = \is_array($meta) ? $meta['caaIdentities'] ?? [] : [];
+
+        return \is_array($identities) ? array_values(array_filter($identities, \is_string(...))) : [];
     }
 
     /**
@@ -295,6 +329,28 @@ final class AcmeClient
         }
 
         return $location;
+    }
+
+    /**
+     * The targets of a response's Link headers with this relation (RFC 8288),
+     * resolved against the request URL.
+     *
+     * @return list<string>
+     */
+    private function links(ResponseInterface $response, string $requestUrl, string $relation): array
+    {
+        $links = [];
+        foreach ($response->getHeaders(false)['link'] ?? [] as $header) {
+            preg_match_all('/<([^>]*)>([^,]*)/', $header, $matches, \PREG_SET_ORDER);
+            foreach ($matches as [, $target, $parameters]) {
+                if (1 !== preg_match('/;\s*rel\s*=\s*"?([^";]*)"?/i', $parameters, $rel) || !\in_array($relation, preg_split('/\s+/', strtolower(trim($rel[1]))) ?: [], true)) {
+                    continue;
+                }
+                $links[] = str_starts_with($target, '/') ? preg_replace('#^(https?://[^/]+).*$#', '$1', $requestUrl).$target : $target;
+            }
+        }
+
+        return $links;
     }
 
     private function retryAfter(ResponseInterface $response): ?int

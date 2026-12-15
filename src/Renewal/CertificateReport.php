@@ -9,6 +9,8 @@ final class CertificateReport
     public Outcome $outcome = Outcome::Ok;
     public ?string $reason = null;
     public ?\DateTimeImmutable $renewAt = null;
+    /** Why the CA moved the renewal window (ARI), when it says. */
+    public ?string $explanationUrl = null;
     public ?\DateTimeImmutable $pendingSince = null;
     public ?string $issuedSerial = null;
 

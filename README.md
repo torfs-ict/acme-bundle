@@ -25,6 +25,14 @@ A **managed certificate** has a name, a list of domains, an ACME account and one
 
 Targets that drifted are installed again even when nothing is due.
 
+Before a new order, the renewer checks the domains' **CAA records** (RFC 8659) against the issuer names in the CA's directory (`meta.caaIdentities`). When the records don't let the CA issue, the run fails with the record and no order is placed. A dry run says "the order would fail". A lookup that fails only adds a note, because the CA checks CAA itself. CAs whose directory lists no identities aren't checked.
+
+An account can name a **preferred chain**, through `AcmeAccount::getPreferredChain()`, such as `ISRG Root X1`. When the CA offers alternate chains (RFC 8555 §7.4.2), the renewer takes the first chain whose top certificate is that root or was issued by it. When no chain matches, it keeps the CA's default chain and adds a note to the report.
+
+When the CA moves a certificate's renewal window (ARI) and says why, the report carries the `explanationURL` as `CertificateReport::$explanationUrl`, and `ReportFormatter` prints it. The reason is usually an incident that will revoke certificates.
+
+`Renewer::needsOrder($certificate)` tells whether a certificate needs an order right now. It decides from the stored certificate and ARI alone and probes no targets, so it is cheap enough to call every hour. Use it, for example, to run 6-day certificates more often than the rest.
+
 The engine plays three roles, each an interface with implementations in this package:
 
 | Role | Interface | Implementations |
@@ -125,7 +133,7 @@ final readonly class DoctrineCertificateStore implements CertificateStore
 ```php
 $renewer = new Renewer($store, new AcmeAccounts($http, $providers, $accountStore, $cipher),
     new DefaultChallengeSolverFactory($challengeProviders, new PropagationWaiter(new DohResolver($http), $clock)),
-    $targets, new TlsProbe(), new ChainCompleter($http, new ChainVerifier()), $cipher, $clock);
+    new CaaCheck(new DohResolver($http)), $targets, new TlsProbe(), new ChainCompleter($http, new ChainVerifier()), $cipher, $clock);
 
 $renewer->setLogger(fn (string $line) => $output->writeln($line));
 $report = $renewer->run($certificate);          // or run($certificate, force: true), or status($certificate)
@@ -153,7 +161,7 @@ torfs_ict_acme:
 
 The bundle always wires these services:
 
-- `DohResolver` and `PropagationWaiter`
+- `DohResolver`, `PropagationWaiter` and `CaaCheck`
 - `TlsProbe`, as `CertificateProbe`
 - `ChainVerifier` and `ChainCompleter`
 - `DefuseSecretCipher`, as `SecretCipher`
@@ -212,7 +220,7 @@ Whatever a status says, the renewer only reports success once the target actuall
 
 | Fake | What it stands in for |
 | --- | --- |
-| `FakeAcmeServer` | An ACME CA behind `MockHttpClient`: EAB, orders, ARI, profiles, rate limits, reissued serials, slow orders |
+| `FakeAcmeServer` | An ACME CA behind `MockHttpClient`: EAB, orders, ARI, profiles, rate limits, reissued serials, slow orders, alternate chains, CAA identities |
 | `FakeForgeApi` | Forge's organization and legacy APIs from one in-memory model. `activeChain()` / `activeSiteChain()` show what nginx would serve |
 | `FakeCloudflareApi` | Cloudflare's DNS |
 | `FakeProbe` | Probing a target: serves whatever a closure returns |

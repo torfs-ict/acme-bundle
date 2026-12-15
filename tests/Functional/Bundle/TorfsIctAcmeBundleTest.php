@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ServicesConfigurator;
+use TorfsIct\Acme\Dns\CaaCheck;
 use TorfsIct\Acme\Dns\PropagationWaiter;
 use TorfsIct\Acme\LaravelForge\ForgeApis;
 use TorfsIct\Acme\Renewal\AcmeAccountResolver;
@@ -73,6 +74,7 @@ final class TorfsIctAcmeBundleTest extends TestCase
         self::assertInstanceOf(TlsProbe::class, $container->get(CertificateProbe::class));
         self::assertInstanceOf(ChainCompleter::class, $container->get(ChainCompleter::class));
         self::assertInstanceOf(PropagationWaiter::class, $container->get(PropagationWaiter::class));
+        self::assertInstanceOf(CaaCheck::class, $container->get(CaaCheck::class));
         self::assertInstanceOf(ForgeApis::class, $container->get(ForgeApis::class));
         $cipher = $container->get(SecretCipher::class);
         self::assertInstanceOf(SecretCipher::class, $cipher);

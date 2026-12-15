@@ -46,6 +46,9 @@ final class ReportFormatter
             if (null !== $report->reason) {
                 $lines[] = '  Renewal: '.$report->reason.(null !== $report->renewAt ? ' (due '.$report->renewAt->format('Y-m-d').')' : '');
             }
+            if (null !== $report->explanationUrl) {
+                $lines[] = '  The CA\'s explanation: '.$report->explanationUrl;
+            }
             foreach ($report->notes as $note) {
                 $lines[] = '  - '.$note;
             }

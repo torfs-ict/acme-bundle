@@ -116,6 +116,34 @@ final class Renewer
         return $this->run($certificate, dryRun: true);
     }
 
+    /**
+     * Whether the certificate needs an order now, judged from the stored
+     * certificate and the CA's ARI window alone - no probes, so it's cheap
+     * enough to ask every hour (say, for short-lived certificates). A pending
+     * order always does; a new one doesn't while the CA's rate limit holds
+     * it. Without a stored certificate, one is needed.
+     */
+    public function needsOrder(ManagedCertificate $certificate): bool
+    {
+        if (null !== $certificate->getPendingOrderUrl()) {
+            return true;
+        }
+        $now = $this->clock->now();
+        $notBefore = $certificate->getOrderNotBefore();
+        if (null !== $notBefore && $now < $notBefore) {
+            return false;
+        }
+        $stored = $certificate->getCurrent();
+        if (null === $stored) {
+            return true;
+        }
+
+        $current = TlsCertificate::fromPem($stored->getChainPem());
+        $ari = $this->renewalInfo($certificate, $current, new CertificateReport($certificate->getName(), $certificate->getDomains()));
+
+        return $this->policy->decide($current, $certificate->getDomains(), RenewBefore::parse($certificate->getRenewBefore()), $ari, $now)->due;
+    }
+
     private function process(ManagedCertificate $certificate, CertificateReport $report, bool $force, bool $dryRun, int $orderTimeoutSeconds): void
     {
         $now = $this->clock->now();

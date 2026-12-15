@@ -75,6 +75,28 @@ final class RenewerTest extends TestCase
         self::assertSame('1000', $this->target->state[LaravelForge::INSTALLED_ID] ?? null, 'the provisioner\'s state is saved');
     }
 
+    public function testTellsCheaplyWhetherAnOrderIsNeeded(): void
+    {
+        self::assertTrue($this->renewer()->needsOrder($this->certificate), 'nothing issued yet');
+
+        $report = $this->renewer()->run($this->certificate, force: true);
+        self::assertSame(Outcome::Renewed, $report->outcome, implode('; ', $report->errors));
+        $this->acme->requests = [];
+        $this->forge->requests = [];
+        self::assertFalse($this->renewer()->needsOrder($this->certificate), 'a fresh certificate');
+        self::assertContains('GET /renewal-info/'.TlsCertificate::fromPem((string) $this->certificate->getCurrent()?->getChainPem())->certId(), $this->acme->requests, 'ARI is asked');
+        self::assertSame([], $this->forge->requests, 'no target is touched');
+
+        $this->clock->modify('+80 days');
+        self::assertTrue($this->renewer()->needsOrder($this->certificate), 'due by its lifetime');
+
+        $this->certificate->orderNotBefore = $this->clock->now()->modify('+1 hour');
+        self::assertFalse($this->renewer()->needsOrder($this->certificate), 'held by the CA\'s rate limit');
+
+        $this->certificate->pendingOrderUrl = FakeAcmeServer::BASE.'/order/9';
+        self::assertTrue($this->renewer()->needsOrder($this->certificate), 'a pending order is resumed despite the hold');
+    }
+
     public function testDoesNotOrderWhatCaaRecordsForbid(): void
     {
         $this->acme->caaIdentities = ['ca.test'];
